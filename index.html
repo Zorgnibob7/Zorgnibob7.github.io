@@ -2911,7 +2911,20 @@ function v6ValidateBackup(obj){
    if(t.sport!=null&&!['beach','padel'].includes(t.sport))throw Error('Sport non valido nel backup.');
    if(!['coppie','misto','baraonda'].includes(t.formatType)||!Number.isInteger(+t.numCourts)||+t.numCourts<1||+t.numCourts>20)throw Error('Formato o numero di campi non valido.');
    if(!t.players.every(p=>p&&typeof p.id==='string'&&typeof p.name==='string'&&['M','F'].includes(p.gender))||new Set(t.players.map(p=>p.name)).size!==t.players.length)throw Error('Anagrafica non valida o nomi duplicati.');
-   if(!t.slots.every(x=>Array.isArray(x)&&x.length===2&&x.every(y=>/^\d{2}:\d{2}$/.test(y))))throw Error('Orari non validi.');
+   // hm() esporta le ore dopo mezzanotte come 24:10, 25:00, ecc.
+   const slotTime = /^\d{2}:[0-5]\d$/;
+   for(const [index,slot] of t.slots.entries()){
+      if(!Array.isArray(slot)||slot.length!==2||!slot.every(time=>typeof time==='string'&&time.length===5&&slotTime.test(time))){
+         throw Error('Orario non valido nel turno '+(index+1)+'.');
+      }
+      const [start,end]=slot;
+      if(start>='24:00' && (index===0 || start!==t.slots[index-1][1])){
+         throw Error('Orario di inizio oltre mezzanotte senza continuità nel turno '+(index+1)+'.');
+      }
+      if(end<=start || tmin(end)-tmin(start)>=1440){
+         throw Error('Intervallo orario non valido nel turno '+(index+1)+'.');
+      }
+   }
    const keys=new Set();
    for(const m of t.matches){
       if(!m||!Number.isInteger(m.s)||!Number.isInteger(m.f)||m.s<0||m.s>=t.slots.length||m.f<1)throw Error('Turni o campi danneggiati.');
