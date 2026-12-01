@@ -2918,7 +2918,7 @@ function v6ValidateBackup(obj){
          throw Error('Orario non valido nel turno '+(index+1)+'.');
       }
       const [start,end]=slot;
-      if(start>='24:00' && (index===0 || start!==t.slots[index-1][1])){
+      if(start>='24:00' && (index===0 || start<t.slots[index-1][1] || tmin(start)-tmin(t.slots[index-1][1])>=1440)){
          throw Error('Orario di inizio oltre mezzanotte senza continuità nel turno '+(index+1)+'.');
       }
       if(end<=start || tmin(end)-tmin(start)>=1440){
