@@ -100,6 +100,37 @@ with sync_playwright() as pw:
             page.close()
     check('Scheda giocatore: anticipo, compagno impegnato e risultato storico', player_timing)
 
+    def personal_schedule():
+        for live in (False, True):
+            html = p.evaluate("""live=>{
+                const original=torneo, previous=scores;
+                try {
+                    const a=['Alessandro','B'], b=['C','D'];
+                    torneo={...defaultTournament,players:[...a,...b].map(name=>({name})),
+                        slots:[['12:00','12:20'],['13:00','13:25']],
+                        matches:[{s:1,f:1,a,b,x:['Alessandro']},{s:0,f:2,a,b}]};
+                    scores={};
+                    return buildPlayerHTML({live});
+                } finally {torneo=original;scores=previous;}
+            }""",live)
+            page=ctx.new_page()
+            try:
+                page.set_content(html)
+                page.evaluate("st.me='Alessandro';st.tab='mie';render()")
+                assert '12:00' in page.locator('#v .nx').inner_text()
+                if live:
+                    assert '12:00' in page.locator('#court-timing').inner_text()
+                assert '40 min' in page.locator('.mm').first.inner_text()
+                page.evaluate("st.res={'0-2':{a:21,b:15,d:1},'1-1':{a:21,b:10,d:1}};render()")
+                tiles=page.locator('.tile')
+                assert tiles.filter(has_text='Partite disputate').locator('b').inner_text()=='2/2'
+                assert tiles.filter(has_text='Valide per la classifica').locator('b').inner_text()=='1'
+                page.evaluate("st.me='B';render()")
+                assert tiles.filter(has_text='Valide per la classifica').locator('b').inner_text()=='2'
+            finally:
+                page.close()
+    check('Scheda live ed esportata: ordine, pausa e presenze extra individuali', personal_schedule)
+
     def print_calendar():
         p.evaluate("""()=>{
           torneo={...defaultTournament,name:'Prova stampa QA',numCourts:1,slots:[['10:00','10:20']],matches:[{id:'0-1',s:0,f:1,a:['A','B'],b:['C','D']}],players:['A','B','C','D'].map((name,i)=>({id:'p'+i,name,gender:'M'}))};
