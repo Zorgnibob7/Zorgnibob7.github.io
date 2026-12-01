@@ -131,6 +131,26 @@ with sync_playwright() as pw:
                 page.close()
     check('Scheda live ed esportata: ordine, pausa e presenze extra individuali', personal_schedule)
 
+    def backup_slot_times():
+        def read(slots):
+            return p.evaluate("""async slots=>{
+                const backup=v6Snapshot();
+                backup.tournament.slots=slots;
+                backup.tournament.matches=[];
+                backup.scores={};
+                const file=new File([JSON.stringify(backup)],'torneo.json');
+                try{return (await readTournamentBackup(file)).torneo.slots;}
+                catch(error){return error.message;}
+            }""", slots)
+        for slots in ([],[['00:00','00:20']], [['12:00','12:20'],['13:00','13:25']],
+                      [['23:40','24:00'],['24:10','24:30']]):
+            assert read(slots)==slots
+        for slot in (['25:90','26:10'],['14:40','14:20'],['12:00','12:00'],
+                     ['09:00','09:60'],[['09:00'],'09:20'],['09:00','09:20\\n']):
+            assert 'turno 2' in read([['08:00','08:20'], slot]), slot
+        assert 'turno 1' in read([['25:00','25:20']])
+    check('Backup JSON: orari e intervalli, pause e fine oltre mezzanotte', backup_slot_times)
+
     def print_calendar():
         p.evaluate("""()=>{
           torneo={...defaultTournament,name:'Prova stampa QA',numCourts:1,slots:[['10:00','10:20']],matches:[{id:'0-1',s:0,f:1,a:['A','B'],b:['C','D']}],players:['A','B','C','D'].map((name,i)=>({id:'p'+i,name,gender:'M'}))};
