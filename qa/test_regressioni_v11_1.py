@@ -456,7 +456,15 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
   data=state()
   data['db']['2']['json']=json.dumps(tournament)
   data['scores']['2']=rows
-  dashboard=mk('',data)
+  isolated=browser.new_context(accept_downloads=True)
+  base='https://backup.example/'
+  def open_page(url, backend):
+   page=isolated.new_page()
+   page.route(base+'**',lambda route:route.fulfill(content_type='text/html',body=SITE))
+   page.add_init_script('if(window===top){('+JS_MOCK+')('+json.dumps(backend)+');}')
+   page.goto(url)
+   return page
+  dashboard=open_page(base,data)
   try:
    dashboard.locator('#v11-email').fill('architect@example.it')
    dashboard.locator('#v11-password').fill('arch-pass-123')
@@ -465,7 +473,6 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
     dashboard.locator('[data-act=v11-backup][data-id="2"]').click()
    path=Path(directory)/downloading.value.suggested_filename
    downloading.value.save_as(path)
-   dashboard.evaluate("if(!crypto.randomUUID)Object.defineProperty(crypto,'randomUUID',{value:()=> '08cecccb-c532-48f2-a9b4-c0d5f56814cc'})")
    dashboard.locator('[data-act=v11-import]').click()
    dialog=dashboard.locator('#modal')
    dialog.locator('[type=file]').set_input_files(path)
@@ -480,8 +487,9 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
     assert json.loads(restored['db'][id]['json'])==tournament
     assert restored['scores'][id]==rows
    for slug in (data['db']['2']['slug'],copy['slug']):
-    viewer=mk(slug,restored)
+    viewer=open_page(base+'?torneo='+slug+'&vista=giocatore',restored)
     try:
+     viewer.locator('#share-player').select_option('Alba 1')
      frame=viewer.frame_locator('#pv')
      frame.locator('[data-v="groups"]').click()
      rankings=frame.locator('#v table')
@@ -495,7 +503,7 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
     finally:
      viewer.close()
   finally:
-   dashboard.close()
+   isolated.close()
   return True
  check('Backup padel: file esportato e reimportato, gironi, tie-break e finale in attesa',round_trip_padel)
 
