@@ -434,6 +434,79 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
   return True
  check('Dashboard: rifiuta JSON non valido e importa calendario e punteggi come nuovo torneo',import_backup)
 
+ def round_trip_padel():
+  names=['Alba','Blu','Corallo','Duna']
+  teams=[{'id':str(i),'name':name,'p':[name+' 1',name+' 2']} for i,name in enumerate(names)]
+  def game(slot,field,a,b,**stage):
+   return dict(id=f'{slot}-{field}',s=slot,f=field,ta=str(a),tb=str(b),
+               a=teams[a]['p'],b=teams[b]['p'],official=True,**stage)
+  games=[game(0,1,0,1,stage='group',group=0),game(0,2,2,3,stage='group',group=1),
+         game(1,1,0,3,stage='ko',round=0,bracketPos=0),game(1,2,2,1,stage='ko',round=0,bracketPos=1),
+         dict(id='2-1',s=2,f=1,fr=1,pending=True,stage='ko',round=1,bracketPos=0)]
+  games[0]['padelResult']={'mode':'single','sets':[{'a':7,'b':6,'tb':[8,6]}]}
+  games[1]['padelResult']={'mode':'single','sets':[{'a':6,'b':3}]}
+  games[2]['padelResult']={'mode':'best','sets':[{'a':6,'b':4},{'a':3,'b':6}],'super':[10,8]}
+  tournament=dict(name='Padel Open',sport='padel',formatType='coppie',phaseMode='groups',numCourts=2,
+                  players=[{'id':p,'name':p,'gender':'F'} for t in teams for p in t['p']],teams=teams,
+                  slots=[['10:00','10:45'],['11:00','12:00'],['12:15','13:15']],matches=games,
+                  groups=[['0','1'],['2','3']],qualification=4,
+                  knockout=dict(size=4,seeds=['0','3','2','1'],qualified=['0','1','2','3'],round=0,
+                                champion=None,preallocated=True,byeWinners=[],bronze=False))
+  rows={key:dict(id=key,a=a,b=b,d=1) for key,a,b in [('0-1',1,0),('0-2',1,0),('1-1',2,1)]}
+  data=state()
+  data['db']['2']['json']=json.dumps(tournament)
+  data['scores']['2']=rows
+  isolated=browser.new_context(accept_downloads=True)
+  base='https://backup.example/'
+  def open_page(url, backend):
+   page=isolated.new_page()
+   page.route(base+'**',lambda route:route.fulfill(content_type='text/html',body=SITE))
+   page.add_init_script('if(window===top){('+JS_MOCK+')('+json.dumps(backend)+');}')
+   page.goto(url)
+   return page
+  dashboard=open_page(base,data)
+  try:
+   dashboard.locator('#v11-email').fill('architect@example.it')
+   dashboard.locator('#v11-password').fill('arch-pass-123')
+   dashboard.locator('[data-act=v11-admin-login]').click()
+   with dashboard.expect_download() as downloading:
+    dashboard.locator('[data-act=v11-backup][data-id="2"]').click()
+   path=Path(directory)/downloading.value.suggested_filename
+   downloading.value.save_as(path)
+   dashboard.locator('[data-act=v11-import]').click()
+   dialog=dashboard.locator('#modal')
+   dialog.locator('[type=file]').set_input_files(path)
+   dialog.get_by_text('Risultati confermati: 3',exact=False).wait_for()
+   dialog.locator('[name=pin]').fill('nuova-password-qa')
+   dialog.locator('[type=submit]').click()
+   dashboard.wait_for_function('V11_CATALOG.length===3')
+   copy=dashboard.evaluate("V11_CATALOG.find(t=>t.slug.startsWith('backup-'))")
+   assert copy['slug']!=data['db']['2']['slug']
+   restored=dashboard.evaluate('({db:mockDB,scores:mockScores,passwords:mockPassword})')
+   for id in ('2',str(copy['id'])):
+    assert json.loads(restored['db'][id]['json'])==tournament
+    assert restored['scores'][id]==rows
+   for slug in (data['db']['2']['slug'],copy['slug']):
+    viewer=open_page(base+'?torneo='+slug+'&vista=giocatore',restored)
+    try:
+     viewer.locator('#share-player').select_option('Alba 1')
+     frame=viewer.frame_locator('#pv')
+     frame.locator('[data-v="groups"]').click()
+     rankings=frame.locator('#v table')
+     assert rankings.nth(0).locator('tbody tr').first.locator('td').nth(1).inner_text()=='Alba'
+     assert rankings.nth(1).locator('tbody tr').first.locator('td').nth(1).inner_text()=='Corallo'
+     frame.locator('details summary').first.click()
+     assert '7–6 (8–6)' in frame.locator('details').first.inner_text()
+     final=frame.locator('.bracket-node.last')
+     assert 'Alba' in final.inner_text() and 'In attesa' in final.inner_text()
+     assert 'STB 10–8' in frame.locator('.bracket-node').first.inner_text()
+    finally:
+     viewer.close()
+  finally:
+   isolated.close()
+  return True
+ check('Backup padel: file esportato e reimportato, gironi, tie-break e finale in attesa',round_trip_padel)
+
  def no_console_errors():
   assert not ERRORS,ERRORS
   return True
