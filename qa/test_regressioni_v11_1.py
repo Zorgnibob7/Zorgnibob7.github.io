@@ -507,6 +507,44 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
   return True
  check('Backup padel: file esportato e reimportato, gironi, tie-break e finale in attesa',round_trip_padel)
 
+ def reconnect_player():
+  data=state()
+  tournament=json.loads(data['db']['2']['json'])
+  pairs=[list('EFGH'),list('IJKL'),list('ABCD')]
+  tournament.update(players=[{'id':n,'name':n,'gender':'F'} for n in 'ABCDEFGHIJKL'],
+                    slots=[['14:00','14:20'],['14:20','14:40'],['14:40','15:00']],
+                    matches=[dict(s=i,f=1,a=group[:2],b=group[2:]) for i,group in enumerate(pairs)])
+  data['db']['2']['json']=json.dumps(tournament)
+  isolated=browser.new_context()
+  page=isolated.new_page()
+  page.route('https://campo.example/**',lambda route:route.fulfill(content_type='text/html',body=SITE))
+  page.add_init_script('if(window===top){('+JS_MOCK+')('+json.dumps(data)+');'+
+                       "let t=JSON.parse(mockDB[2].json);t.matches[0].firstConfirmedAt=Date.now();mockDB[2].json=JSON.stringify(t);"+
+                       "const serve=fetch;window.fetch=(...args)=>window.cut?Promise.reject(Error('offline')):serve(...args);}")
+  try:
+   page.goto('https://campo.example/?torneo=padel-open-2&vista=giocatore')
+   page.locator('#share-player').select_option('A')
+   banner=page.frame_locator('#pv').locator('#court-timing')
+   banner.filter(has_text='Inizio stimato').wait_for()
+   page.evaluate("window.cut=true;document.dispatchEvent(new Event('visibilitychange'))")
+   banner.filter(has_text='Ultima verifica alle').wait_for()
+   assert 'c’era una partita' in banner.inner_text() and 'Tra circa' not in banner.inner_text()
+   page.evaluate("""()=>{
+     mockScores[2]['1-1']={id:'1-1',a:6,b:2,d:1};
+     mockDB[2].revision++;window.cut=false;
+     window.dispatchEvent(new Event('online'));
+   }""")
+   banner.filter(has_text='Sei il prossimo sul campo').wait_for(timeout=5000)
+   assert 'Ultima verifica' not in banner.inner_text()
+   page.evaluate("window.dispatchEvent(new Event('offline'))")
+   banner.filter(has_text='eri il prossimo sul campo').wait_for()
+   page.evaluate("window.dispatchEvent(new Event('online'))")
+   banner.filter(has_text='Sei il prossimo sul campo').wait_for(timeout=5000)
+  finally:
+   isolated.close()
+  return True
+ check('Giocatore: rientro, verifica fallita e recupero con revisione cambiata o invariata',reconnect_player)
+
  def no_console_errors():
   assert not ERRORS,ERRORS
   return True
