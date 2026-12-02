@@ -3,7 +3,7 @@
 Uso: python Test_V11.py [Beach_Torneo_Unificato_v11.html]
 Richiede: pip install playwright && python -m playwright install chromium
 """
-import json, re, shutil, sys, tempfile
+import json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -554,8 +554,16 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
     slots=[['14:00','14:20']],matches=[dict(id='0-1',s=0,f=1,a=['A','B'],b=['C','D']),
                                         dict(id='0-2',s=0,f=2,a=['E','F'],b=['G','H'])]))
   data['scores']['1']={'0-1':dict(id='0-1',a=20,b=19,d=1)} if same_match else {}
-  server=ctx.new_page()
-  server.evaluate(JS_MOCK,data)
+  # Keep the mock outside Playwright's sync event loop. Browser bindings must
+  # not make a nested call into another Playwright page while handling fetch.
+  script="global.window=globalThis;("+JS_MOCK+")("+json.dumps(data)+");"+"""
+    const lines=require('node:readline').createInterface({input:process.stdin});
+    (async()=>{for await(const line of lines){
+      const [url,opts]=JSON.parse(line), r=await fetch(url,opts);
+      console.log(JSON.stringify({ok:r.ok,status:r.status,body:await r.text()}));
+    }})();
+  """
+  server=subprocess.Popen(['node','-e',script],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
   sessions=[]
   def connect(editor):
    context=browser.new_context(accept_downloads=True)
@@ -564,9 +572,9 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
    base='https://campo-qa.example/'
    page.route(base+'**',lambda route:route.fulfill(content_type='text/html',body=SITE))
    def serve(url,options):
-    return server.evaluate("""async ([url,opts])=>{
-      const r=await fetch(url,opts);return {ok:r.ok,status:r.status,body:await r.text()};
-    }""",[url,options])
+    server.stdin.write(json.dumps([url,options])+'\n')
+    server.stdin.flush()
+    return json.loads(server.stdout.readline())
    page.expose_function('qaRequest',serve)
    page.add_init_script("""if(window===top)window.fetch=async(url,opts={})=>{
      if(window.disconnected)throw Error('Offline');
@@ -630,7 +638,9 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
    return True
   finally:
    for context in sessions: context.close()
-   server.close()
+   server.stdin.close()
+   server.wait(timeout=5)
+   server.stdout.close()
  check('Due organizzatori offline/online: risultati di campi diversi e recupero',lambda:concurrent_scores(False))
  check('Due organizzatori offline/online: correzioni concorrenti della stessa gara',lambda:concurrent_scores(True))
 
