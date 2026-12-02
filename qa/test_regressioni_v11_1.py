@@ -545,6 +545,63 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
   return True
  check('Giocatore: rientro, verifica fallita e recupero con revisione cambiata o invariata',reconnect_player)
 
+ def mobile_court_return():
+  # Three scheduled slots. A plays at 14:40 on court 1. Court 2 uses other players.
+  data=state()
+  record=data['db']['1']
+  tournament=json.loads(record['json'])
+  tournament.update(numCourts=2,players=[dict(id=n,name=n,gender='F') for n in 'ABCDEFGHIJKLMNOP'],
+                    slots=[['14:00','14:20'],['14:20','14:40'],['14:40','15:00']],
+                    matches=[dict(s=s,f=f,a=list(names[:2]),b=list(names[2:]))
+                             for s,f,names in [(0,1,'IJKL'),(0,2,'MNOP'),(1,1,'EFGH'),(2,1,'ABCD')]])
+  record['json']=json.dumps(tournament)
+  device=browser.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,timezone_id='Europe/Rome')
+  page=device.new_page()
+  page.route('https://rientro.example/**',lambda route:route.fulfill(content_type='text/html',body=SITE))
+  # Fix the wall clock in both frames. A two-minute-old score on court 1 predicts 14:18.
+  page.clock.set_fixed_time('2026-07-12T14:00:00+02:00')
+  page.add_init_script('if(window===top){('+JS_MOCK+')('+json.dumps(data)+');'+"""
+    const state=JSON.parse(mockDB[1].json);
+    state.matches[0].firstConfirmedAt=Date.now()-120000;
+    mockDB[1].json=JSON.stringify(state);
+    const serve=fetch;
+    window.fetch=(...args)=>navigator.onLine?serve(...args):Promise.reject(Error('offline'));
+    window.setHidden=value=>{
+      Object.defineProperty(document,'hidden',{configurable:true,value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+    window.confirmRemote=(s,f)=>{
+      const state=JSON.parse(mockDB[1].json),match=state.matches.find(m=>m.s===s&&m.f===f);
+      match.firstConfirmedAt=Date.now();
+      mockDB[1].json=JSON.stringify(state);
+      const id=s+'-'+f;
+      mockScores[1][id]={id,a:21,b:15,d:1};
+      mockDB[1].revision++;
+    };
+  }""")
+  try:
+   page.goto('https://rientro.example/?torneo=torneo-1&vista=giocatore')
+   page.locator('#share-player').select_option('A')
+   banner=page.frame_locator('#pv').locator('#court-timing')
+   estimate='Inizio stimato 14:18'
+   banner.filter(has_text=estimate).wait_for()
+   page.evaluate('setHidden(true);confirmRemote(0,2);setHidden(false)')
+   page.wait_for_function('v111RemoteRev===mockDB[1].revision && !v9Polling',timeout=5000)
+   banner.filter(has_text=estimate).wait_for(timeout=5000)
+   page.evaluate('setHidden(true);confirmRemote(1,1)')
+   device.set_offline(True)
+   page.evaluate('setHidden(false)')
+   banner.filter(has_text='Ultima verifica alle 14:00').wait_for(timeout=5000)
+   assert 'Inizio stimato' not in banner.inner_text()
+   device.set_offline(False)
+   banner.filter(has_text='Tieniti pronto').wait_for(timeout=5000)
+   assert 'Sei il prossimo sul campo' in banner.inner_text()
+   assert page.locator('#share-player').count()==0
+  finally:
+   device.close()
+  return True
+ check('Mobile: stima del proprio campo, rientro offline e chiamata al ripristino della rete',mobile_court_return)
+
  def concurrent_scores(same_match, choice='local'):
   # Three isolated sessions share one revisioned mock backend.
   data=state()
