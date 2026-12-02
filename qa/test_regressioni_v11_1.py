@@ -545,7 +545,7 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
   return True
  check('Giocatore: rientro, verifica fallita e recupero con revisione cambiata o invariata',reconnect_player)
 
- def concurrent_scores(same_match):
+ def concurrent_scores(same_match, choice='local'):
   # Three isolated sessions share one revisioned mock backend.
   data=state()
   record=data['db']['1']
@@ -619,22 +619,19 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
    verify_public()
    second.evaluate('window.disconnected=false')
    second.evaluate('v9Flush()')
-   second.wait_for_function('v111Conflict')
-   verify_public()
-   second.once('dialog',lambda d:d.accept())
-   with second.expect_download() as downloaded:
+   if same_match:
+    second.wait_for_function('v111Conflict')
+    verify_public()
     second.locator('#v111-resolve').click()
-   backup=json.loads(Path(downloaded.value.path()).read_text(encoding='utf-8'))
-   assert [backup['scores'][key][k] for k in ('a','b','d')]==[19,21,1]
-   second.wait_for_function('!v111Conflict && !v9Dirty && v9RemoteReady')
-   assert second.evaluate("scores['0-1'].a===21 && scores['0-1'].b===18")
-   verify_public()
-   if not same_match:
-    enter(second,key,19,21)
-    second.wait_for_function('!v9Dirty && !busy')
-    viewer.evaluate('poll()')
-    viewer.frame_locator('#pv').locator('.stp strong').nth(2).filter(has_text='19').wait_for()
-    assert public_scores(viewer)==['21','18','19','21']
+    dialog=second.locator('#modal form')
+    assert '19–21' in dialog.inner_text() and '21–18' in dialog.inner_text()
+    dialog.locator(f'input[value={choice}]').check()
+    dialog.locator('button[type=submit]').click()
+   second.wait_for_function('!v111Conflict && !v9Dirty && !busy')
+   expected=(['19','21','–','–'] if choice=='local' else expected) if same_match else ['21','18','19','21']
+   viewer.evaluate('poll()')
+   viewer.frame_locator('#pv').locator('.stp strong').nth(0 if same_match else 2).filter(has_text=expected[0 if same_match else 2]).wait_for()
+   assert public_scores(viewer)==expected
    return True
   finally:
    for context in sessions: context.close()
@@ -643,6 +640,27 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
    server.stdout.close()
  check('Due organizzatori offline/online: risultati di campi diversi e recupero',lambda:concurrent_scores(False))
  check('Due organizzatori offline/online: correzioni concorrenti della stessa gara',lambda:concurrent_scores(True))
+
+ check('Stessa gara: conserva il risultato online',lambda:concurrent_scores(True,'remote'))
+
+ def padel_merge():
+  return public2.evaluate("""()=>{
+    const match={s:0,f:1,id:'0-1',a:['A','B'],b:['C','D']};
+    const tournament={sport:'padel',matches:[match]};
+    const row={a:1,b:0,d:1};
+    const before=[torneo,scores,lastJ,lastS];
+    try{
+      lastJ=JSON.stringify(tournament);lastS={};scores={'0-1':row};
+      torneo=structuredClone(tournament);
+      torneo.matches[0].padelResult={mode:'set',sets:[{a:6,b:3}]};
+      match.padelResult={mode:'set',sets:[{a:6,b:4}]};
+      const snapshot={json:JSON.stringify(tournament),scores:[{id:'0-1',...row}]};
+      const plan=scoreMergePlan(snapshot);
+      match.a=['E','F'];
+      return plan.disputes.length===1 && !scoreMergePlan({...snapshot,json:JSON.stringify(tournament)});
+    }finally{[torneo,scores,lastJ,lastS]=before;}
+  }""")
+ check('Padel: stessi totali con set diversi e cambio dei giocatori',padel_merge)
 
  def no_console_errors():
   assert not ERRORS,ERRORS

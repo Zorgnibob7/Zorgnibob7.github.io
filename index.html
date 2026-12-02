@@ -679,10 +679,10 @@ function v8SaveScore(id){
 const $ = s => document.querySelector(s);
 const R = m => scores[m.id] || {};
 
-function initMatches() {
-    if(!['tempo','punti_fissi','set_unico'].includes(torneo.scoringType))torneo.scoringType='tempo';
-    if(!Number.isInteger(Number(torneo.pointsTarget))||Number(torneo.pointsTarget)<1||Number(torneo.pointsTarget)>97)torneo.pointsTarget=21;
-    torneo.matches.forEach(m => {
+function initMatches(state = torneo) {
+    if(!['tempo','punti_fissi','set_unico'].includes(state.scoringType))state.scoringType='tempo';
+    if(!Number.isInteger(Number(state.pointsTarget))||Number(state.pointsTarget)<1||Number(state.pointsTarget)>97)state.pointsTarget=21;
+    state.matches.forEach(m => {
         m.id = m.s + "-" + m.f;
     });
 }
@@ -1574,6 +1574,90 @@ function v9Comparable(s){return JSON.stringify(Object.entries(s).sort(([a],[b])=
 function v111ScoreRows(snapshot){
  return Object.entries(snapshot).filter(([id])=>/^\d+-[1-9]\d*$/.test(id)).map(([id,r])=>({id,a:r.a??null,b:r.b??null,d:r.d?1:0}));
 }
+// Keep the three versions separate until every disputed match has a decision.
+const scoreFields=['padelResult','padelRule','firstConfirmedAt'];
+function scoreSnapshot(json,rows){
+ const state=JSON.parse(json);
+ initMatches(state);
+ const matches=new Map();
+ for(const match of state.matches){
+   const id=match.id;
+   if(matches.has(id))return null;
+   const row=rows[id]||{};
+   const score={a:row.a??null,b:row.b??null,d:row.d?1:0};
+   const details={};
+   for(const field of scoreFields){
+     if(match[field]!=null)details[field]=match[field];
+     delete match[field];
+   }
+   matches.set(id,{score,details});
+ }
+ if(Object.keys(rows).some(id=>!matches.has(id)))return null;
+ return {structure:JSON.stringify(state),matches};
+}
+function scoreMergePlan(snapshot){
+ if(!lastJ||!snapshot.json)return null;
+ const remoteRows=snapshotRows(snapshot);
+ const base=scoreSnapshot(lastJ,lastS),local=scoreSnapshot(JSON.stringify(torneo),scores),remote=scoreSnapshot(snapshot.json,remoteRows);
+ if(!base||!local||!remote||base.structure!==local.structure||base.structure!==remote.structure)return null;
+ const choices=new Map(),disputes=[];
+ function result(bundle){const {firstConfirmedAt,...padel}=bundle.details;return JSON.stringify([bundle.score,padel]);}
+ for(const [id,b] of base.matches){
+   const l=local.matches.get(id),r=remote.matches.get(id);
+   const from=result(b),here=result(l),online=result(r);
+   if(here===from||here===online)choices.set(id,r);
+   else if(online===from)choices.set(id,l);
+   else disputes.push({id,local:l,remote:r});
+ }
+ return {snapshot,remoteRows,choices,disputes,revision:v9Revision};
+}
+function snapshotRows(snapshot){
+ const rows=Object.create(null);
+ for(const x of snapshot.scores||[]){
+   const row={d:x.d?1:0};
+   if(x.a!=null)row.a=x.a;
+   if(x.b!=null)row.b=x.b;
+   rows[x.id]=row;
+ }
+ return rows;
+}
+function applyScoreMerge(plan){
+ if(plan.revision!==v9Revision)return false;
+ const next=JSON.parse(plan.snapshot.json),merged={...plan.remoteRows};
+ initMatches(next);
+ for(const match of next.matches){
+   const {score,details}=plan.choices.get(match.id);
+   for(const key of scoreFields)delete match[key];
+   Object.assign(match,details);
+   if(score.d||score.a!=null||score.b!=null||merged[match.id])merged[match.id]={...score};
+ }
+ lastJ=plan.snapshot.json;lastS=plan.remoteRows;v111RemoteRev=Number(plan.snapshot.revision);
+ torneo=next;scores=merged;v111Conflict=false;v9SyncError='';
+ saveState();autoProgressKnockout();render();postFrame();
+ return true;
+}
+async function latestScoreSnapshot(){
+ const snap=await rpc('v111_get_snapshot',{p_tournament_id:V10_TID});
+ if(!snap?.json||!Number.isSafeInteger(snap.revision)||!Array.isArray(snap.scores))throw Error('Versione online non disponibile');
+ return snap;
+}
+function chooseScoreVersions(plan){
+ const rows=plan.disputes.map(({id,local,remote},i)=>{
+   const m=torneo.matches.find(match=>match.id===id);
+   const label='Campo '+m.f+' · '+(torneo.slots?.[m.s]?.[0]||'Turno '+(m.s+1))+' · '+m.a.join(' / ')+' contro '+m.b.join(' / ');
+   function describe(bundle){return esc(v91Metric(bundle.details,bundle.score,torneo.sport).text+(bundle.score.d?' · confermato':' · in corso'));}
+   return '<fieldset><legend>'+esc(label)+'</legend>'+['local','remote'].map((value,n)=>'<label style="display:block"><input required type="radio" name="match-'+i+'" value="'+value+'"> '+(n?'Online':'Su questo dispositivo')+' · '+describe(n?remote:local)+'</label>').join('')+'</fieldset>';
+ }).join('');
+ const modal=v11Modal('<h3>Quale risultato vuoi tenere?</h3><form>'+rows+'<button type="button" data-act="close-modal">Decidi dopo</button> <button type="submit">Conferma risultati</button></form>');
+ const form=modal.querySelector('form');
+ form.onsubmit=e=>{
+   e.preventDefault();
+   const selected=new FormData(form);
+   plan.disputes.forEach((item,i)=>plan.choices.set(item.id,item[selected.get('match-'+i)]));
+   modal.remove();
+   if(!applyScoreMerge(plan))flash('I dati locali sono cambiati. Riapri il confronto.');
+ };
+}
 async function v9Flush(){
  if(!LIVE||!EDITOR||!v9Dirty||busy||v9Polling||!v9RemoteReady||v111Conflict)return false;
  clearTimeout(syncT);syncT=null;busy++;v9Status();
@@ -1595,6 +1679,10 @@ async function v9Flush(){
  }catch(e){
    if(/CONFLITTO_VERSIONE|Versione attesa/i.test(e.message)){
      v111Conflict=true;v9SyncError='CONFLITTO_VERSIONE';
+     try{
+       const plan=scoreMergePlan(await latestScoreSnapshot());
+       if(plan&&!plan.disputes.length&&applyScoreMerge(plan))return false;
+     }catch(readError){v9SyncError=readError.message;}
      flash('⚠️ Un altro organizzatore ha modificato il torneo. Nessun dato è stato sovrascritto. Usa «Risolvi conflitto».');
    }else{
      v9SyncError=e.message;
@@ -1617,8 +1705,7 @@ async function poll(){
    const snap=await rpc('v111_get_snapshot',{p_tournament_id:V10_TID});
    if(!snap||!Number.isSafeInteger(Number(snap.revision)))throw Error('Snapshot remoto non valido');
    if(busy||v9Dirty||v111Conflict||localRevision!==v9Revision||(EDITOR&&v9Typing()))return;
-   const j=snap.json||'',r=Object.create(null);
-   for(const x of snap.scores||[]){const o={};if(x.a!=null)o.a=x.a;if(x.b!=null)o.b=x.b;o.d=x.d?1:0;r[x.id]=o;}
+   const j=snap.json||'',r=snapshotRows(snap);
    const changed=!!j&&j!==lastJ,scoreChanged=v9Comparable(r)!==v9Comparable(lastS);
    const next=changed?JSON.parse(j):null;
    v9RemoteReady=true;v9RemoteExists=!!j;v9PollError='';v111RemoteRev=Number(snap.revision);
@@ -1638,14 +1725,22 @@ async function poll(){
 // carica i dati remoti in modo esplicito. Il backup JSON resta riimportabile.
 async function v111ResolveConflict(){
  if(!v111Conflict)return;
+ let snapshot;
+ try{snapshot=await latestScoreSnapshot();}catch(e){flash('Riprova quando sei online. '+e.message);return;}
+ if(!v111Conflict)return;
+ const plan=scoreMergePlan(snapshot);
+ if(plan){
+   if(plan.disputes.length)chooseScoreVersions(plan);else applyScoreMerge(plan);
+   return;
+ }
  if(!confirm('Un altro organizzatore ha salvato una versione più recente. Scaricare un backup delle TUE modifiche non pubblicate e ricaricare il torneo online? Nessuna modifica remota sarà sovrascritta.'))return;
  v6Download(v6Snapshot(),(torneo.name||'torneo').replace(/[^a-z0-9_-]/gi,'_')+'_CONFLITTO_'+new Date().toISOString().slice(0,10)+'.json');
  if(!_ls.set(v9Scope(V9_CHECKPOINT_KEY),JSON.stringify({...v6Snapshot(),reason:'conflitto con modifiche remote'}))){
    flash('Backup nel browser non riuscito: conserva il file scaricato.');
  }
  if(!_ls.set(v9PendingKey(),'')){flash('Non posso cancellare le modifiche locali in attesa: esporta e riprova.');return;}
- v111Conflict=false;v9Dirty=false;v9SyncError='';v9RemoteReady=false;v111RemoteRev=-1;
- await poll();if(EDITOR)render();flash('Versione online caricata. Il lavoro precedente è nel backup scaricato.');
+ v111Conflict=false;v9Dirty=false;v9SyncError='';v9RemoteReady=true;v111RemoteRev=Number(snapshot.revision);
+ lastJ=snapshot.json;lastS=snapshotRows(snapshot);torneo=JSON.parse(lastJ);scores=structuredClone(lastS);initMatches();render();postFrame();v9Status();flash('Versione online caricata. Il lavoro precedente è nel backup scaricato.');
 }
 
 function showViewer(msg) {
@@ -1672,7 +1767,12 @@ async function tryPin() {
        if(renewing){if(oldToken)rpc('v11_logout',{p_tournament_id:V10_TID,p_token:oldToken}).catch(()=>{});if(v9Dirty)liveSync();return;}
        const pending=v9Read(v9PendingKey());if(pending?.tournament&&pending?.scores){
          const remoteChanged=pending.baseJ!==lastJ||v9Comparable(pending.baseS||{})!==v9Comparable(lastS);
-         if(confirm((remoteChanged?'⚠️ Il database è cambiato nel frattempo. ':'')+'Esistono modifiche locali non ancora inviate. Ripristinarle e pubblicarle?')){const restored=v6ValidateBackup(pending);torneo=restored.torneo;scores=restored.scores;initMatches();saveState();render();}
+         if(confirm((remoteChanged?'⚠️ Il database è cambiato nel frattempo. ':'')+'Esistono modifiche locali non ancora inviate. Ripristinarle e pubblicarle?')){const restored=v6ValidateBackup(pending);
+           if(remoteChanged){
+             if(Number.isSafeInteger(pending.baseRev)&&pending.baseRev>=0){lastJ=pending.baseJ;lastS=pending.baseS||{};v111RemoteRev=pending.baseRev;}
+             else{lastJ='';v111Conflict=true;v9SyncError='CONFLITTO_VERSIONE';}
+           }
+           torneo=restored.torneo;scores=restored.scores;initMatches();saveState();render();}
          else if(confirm('Mantenere il torneo online e conservare le modifiche non inviate come backup automatico?')){
            if(!_ls.set(v9Scope(V9_CHECKPOINT_KEY),JSON.stringify({...pending,reason:'modifiche locali non inviate'}))||!_ls.set(v9PendingKey(),'')){EDITOR=false;PIN='';showViewer();return;}
          }else{EDITOR=false;PIN='';showViewer();return;}
