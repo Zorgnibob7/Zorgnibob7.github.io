@@ -26,7 +26,7 @@ Non è soltanto un tabellone: genera calendari cercando di distribuire equamente
 
 La piattaforma supporta **più tornei indipendenti** e separa chiaramente chi organizza da chi consulta i risultati.
 
-> **🌐 Sito online:** il collegamento GitHub Pages può essere aggiunto al campo **Website** nella sezione *About* di questo repository.
+**[Apri Tornei Beach e Padel](https://zorgnibob7.github.io/)**. Se partecipi a un torneo, usa il link dedicato che ti invia l’organizzatore.
 
 ## ✨ Funzionalità principali
 
@@ -117,26 +117,30 @@ https://<utente>.github.io/<repository>/?torneo=padel-open-1
 
 *Il link è illustrativo: ogni torneo riceve il proprio identificativo quando viene creato.*
 
-### ⚡ Sincronizzazione V11.1
+### ⚡ Sincronizzazione dei risultati
 
 La piattaforma usa un **numero di revisione per torneo**:
 
 1. Il partecipante controlla periodicamente se la revisione è cambiata (circa ogni **12 secondi**).
 2. Il calendario e i risultati completi vengono scaricati soltanto in presenza di aggiornamenti.
 3. Le modifiche vengono salvate tramite un'operazione **atomica** che comprende stato del torneo e punteggi.
-4. Se un altro organizzatore ha già aggiornato il torneo, il salvataggio obsoleto viene rifiutato. L'app segnala il conflitto e consente di salvare un backup locale prima di ricaricare la versione online.
+4. Se due organizzatori salvano partendo da revisioni diverse, il sito confronta i risultati con l’ultima versione condivisa.
 
-Questo approccio limita il traffico inutile e riduce il rischio di sovrascritture silenziose. **I conflitti non vengono uniti automaticamente**: richiedono una verifica dell'organizzatore.
+A calendario invariato, i punteggi inseriti su gare diverse vengono riuniti anche quando uno dei dispositivi torna online dopo una disconnessione. Due correzioni diverse sulla stessa gara richiedono una scelta. Apri **Risolvi conflitto di modifiche**, confronta il risultato locale e quello online e conferma quale tenere. Per il padel puoi confrontare anche i parziali dei set. Se sono cambiati gli abbinamenti o le impostazioni del torneo, puoi scaricare un backup delle modifiche locali prima di ricaricare la versione online.
 
 ## 🚀 Utilizzo e pubblicazione
 
 ### Per i partecipanti
 
-Aprire il link pubblico del torneo dal browser: **non servono installazioni, account o password**. Calendario e classifiche sono consultabili anche da smartphone.
+Aprire il link pubblico del torneo dal browser: **non servono installazioni, account o password**. Calendario e classifiche sono consultabili anche da smartphone. Seleziona il tuo nome per trovare la prossima partita. Quando ci sono risultati recenti e attendibili sul tuo campo, la pagina stima quanto manca usando gli orari di conferma dei punteggi.
 
 ### Per gli organizzatori
 
 Aprire il link del proprio torneo e scegliere l'accesso organizzatore. Dopo l'autenticazione è possibile gestire iscritti, calendari e risultati, nei limiti del ruolo assegnato.
+
+### Per ripristinare un torneo da un backup
+
+Dalla dashboard Architetto scegli **Importa torneo da JSON** e seleziona il backup. L’importazione crea un torneo con un nuovo link da condividere con i partecipanti.
 
 ### Per pubblicare una propria istanza
 
@@ -157,13 +161,13 @@ Per la sola generazione locale dei calendari il programma può funzionare senza 
 
 Il progetto è stato verificato iterativamente tramite test nel browser e simulazioni di diverse configurazioni di torneo.
 
-Nella **V11.1** una suite automatica basata su **Python + Playwright** ha superato **25 verifiche su 25** nell'ambiente di prova, includendo:
+GitHub Actions esegue i test nel browser con Python e Playwright. Le verifiche coprono questi casi.
 
 - Generazione dei turni e gestione dei gironi/playoff;
 - Punteggi beach e padel, inclusi tie-break e super tie-break;
 - Separazione dei permessi tra tornei;
 - Polling leggero e controllo delle revisioni;
-- Salvataggi concorrenti, rilevazione dei conflitti e backup;
+- Due organizzatori su dispositivi diversi, recupero dopo una disconnessione e verifica dei punteggi dalla pagina giocatore;
 - Controlli dell'interfaccia mobile.
 
 **Nota:** i test delle API sono stati eseguiti con un backend simulato. Non costituiscono un audit di sicurezza né sostituiscono il collaudo di Supabase reale e i test durante tornei effettivi.
