@@ -545,6 +545,95 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as directory:
   return True
  check('Giocatore: rientro, verifica fallita e recupero con revisione cambiata o invariata',reconnect_player)
 
+ def concurrent_scores(same_match):
+  # Three isolated sessions share one revisioned mock backend.
+  data=state()
+  record=data['db']['1']
+  record['json']=json.dumps(dict(name=record['title'],sport='beach',formatType='baraonda',
+    scoringType='tempo',numCourts=2,players=[dict(id=n,name=n,gender='F') for n in 'ABCDEFGH'],
+    slots=[['14:00','14:20']],matches=[dict(id='0-1',s=0,f=1,a=['A','B'],b=['C','D']),
+                                        dict(id='0-2',s=0,f=2,a=['E','F'],b=['G','H'])]))
+  data['scores']['1']={'0-1':dict(id='0-1',a=20,b=19,d=1)} if same_match else {}
+  server=ctx.new_page()
+  server.evaluate(JS_MOCK,data)
+  sessions=[]
+  def connect(editor):
+   context=browser.new_context(accept_downloads=True)
+   sessions.append(context)
+   page=context.new_page()
+   base='https://campo-qa.example/'
+   page.route(base+'**',lambda route:route.fulfill(content_type='text/html',body=SITE))
+   def serve(url,options):
+    return server.evaluate("""async ([url,opts])=>{
+      const r=await fetch(url,opts);return {ok:r.ok,status:r.status,body:await r.text()};
+    }""",[url,options])
+   page.expose_function('qaRequest',serve)
+   page.add_init_script("""if(window===top)window.fetch=async(url,opts={})=>{
+     if(window.disconnected)throw Error('Offline');
+     const r=await qaRequest(url,opts);return {...r,text:async()=>r.body};
+   };""")
+   page.goto(base+'?torneo=torneo-1')
+   page.wait_for_function('v9RemoteReady')
+   if editor:
+    page.locator('#lockBtn').click()
+    page.locator('#pinIn').fill('beach-unique-123')
+    page.locator('[data-act=pin-ok]').click()
+    page.wait_for_function('EDITOR')
+    page.evaluate("activeTab='turni';render()")
+   return page
+  def enter(page,key,a,b):
+   if same_match:
+    page.locator(f'[data-act=reopen][data-id="{key}"]').click()
+   for side,value in [('a',a),('b',b)]:
+    field=page.locator(f'input[data-id="{key}"][data-k="{side}"]')
+    field.fill(str(value))
+    field.dispatch_event('change')
+   page.locator(f'[data-act=done][data-id="{key}"]').click()
+  def public_scores(viewer):
+   viewer.evaluate('poll()')
+   # Only read the score elements inside the public frame.
+   return viewer.frame_locator('#pv').locator('.stp strong').all_inner_texts()
+  try:
+   first=connect(True)
+   second=connect(True)
+   viewer=connect(False)
+   key='0-1' if same_match else '0-2'
+   second.evaluate('window.disconnected=true')
+   enter(second,key,19,21)
+   second.wait_for_function('v9Dirty && !!v9SyncError')
+   enter(first,'0-1',21,18)
+   first.wait_for_function('!v9Dirty && !busy')
+   expected=['21','18','–','–']
+   def verify_public():
+    viewer.evaluate('poll()')
+    viewer.frame_locator('#pv').locator('.stp strong').first.filter(has_text='21').wait_for()
+    assert public_scores(viewer)==expected
+   verify_public()
+   second.evaluate('window.disconnected=false')
+   second.evaluate('v9Flush()')
+   second.wait_for_function('v111Conflict')
+   verify_public()
+   second.once('dialog',lambda d:d.accept())
+   with second.expect_download() as downloaded:
+    second.locator('#v111-resolve').click()
+   backup=json.loads(Path(downloaded.value.path()).read_text(encoding='utf-8'))
+   assert [backup['scores'][key][k] for k in ('a','b','d')]==[19,21,1]
+   second.wait_for_function('!v111Conflict && !v9Dirty && v9RemoteReady')
+   assert second.evaluate("scores['0-1'].a===21 && scores['0-1'].b===18")
+   verify_public()
+   if not same_match:
+    enter(second,key,19,21)
+    second.wait_for_function('!v9Dirty && !busy')
+    viewer.evaluate('poll()')
+    viewer.frame_locator('#pv').locator('.stp strong').nth(2).filter(has_text='19').wait_for()
+    assert public_scores(viewer)==['21','18','19','21']
+   return True
+  finally:
+   for context in sessions: context.close()
+   server.close()
+ check('Due organizzatori offline/online: risultati di campi diversi e recupero',lambda:concurrent_scores(False))
+ check('Due organizzatori offline/online: correzioni concorrenti della stessa gara',lambda:concurrent_scores(True))
+
  def no_console_errors():
   assert not ERRORS,ERRORS
   return True
