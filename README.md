@@ -20,7 +20,7 @@
 
 ## 📖 Il progetto
 
-**Beach Torneo** è una web app responsive per pianificare e gestire tornei **2 contro 2** di beach volley e padel.
+**Tornei Beach e Padel** è una web app responsive per pianificare e gestire tornei **2 contro 2** di beach volley e padel.
 
 Non è soltanto un tabellone: genera calendari cercando di distribuire equamente le partite, rispettare le disponibilità dei partecipanti, alternare compagni e avversari e limitare le attese. Durante il torneo permette di registrare risultati, aggiornare classifiche, gestire imprevisti e condividere tutto tramite un link pubblico.
 
